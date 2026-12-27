@@ -9,14 +9,22 @@ import {
   loginEmbeddedTailscale,
   subscribeTsnetStatus
 } from './tsnet-bridge'
+import { getOrcaTsEndpointSnapshot, subscribeOrcaTsEndpoints } from './orca-ts-endpoint-store'
 
 export function TsnetStatusBanner() {
   const ts = useSyncExternalStore(subscribeTsnetStatus, getTsnetStatusSnapshot)
+  const ep = useSyncExternalStore(subscribeOrcaTsEndpoints, getOrcaTsEndpointSnapshot)
   const colors = useMobileColors()
   const router = useRouter()
   const [busy, setBusy] = useState(false)
 
   if (!isEmbeddedTsnetAvailable() || ts.status === 'connected') {
+    return null
+  }
+
+  // If private WSS fallbacks are active and Tailscale is merely warming up in background, keep the UI calm.
+  const hasFallbacks = ep.fallbackUrls.length > 0
+  if (hasFallbacks && ts.status === 'starting' && !ts.authUrl) {
     return null
   }
 
@@ -51,7 +59,12 @@ export function TsnetStatusBanner() {
           setBusy(true)
           void loginEmbeddedTailscale().finally(() => setBusy(false))
         }}
-        style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm }}
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: spacing.sm
+        }}
       >
         <Text style={{ color: colors.textPrimary, fontSize: 13, flex: 1 }} numberOfLines={2}>
           {busy ? '正在打开登录页…' : message}

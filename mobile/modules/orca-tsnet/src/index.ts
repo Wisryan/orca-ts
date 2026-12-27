@@ -6,9 +6,29 @@ export type TsnetNodeStatus = {
   tailnetIp?: string
   authUrl?: string
   lastError?: string
+  selfRelay?: string
+  peerRoute?: string
+  peerCurAddr?: string
+  peerRelay?: string
+  peerOnline?: boolean
+  lastDialRttMs?: number
+  lastPingMs?: number
+  lastPingRoute?: string
+  healthSummary?: string
+  networkPath?: string
+  consecutiveDialFailures?: number
   forwarderCount: number
   inFlightDials: number
   hasSavedIdentity?: boolean
+}
+
+export type TsnetPingResult = {
+  ok: boolean
+  latencyMs?: number
+  route?: string
+  endpoint?: string
+  derpRegion?: string
+  error?: string
 }
 
 export type OrcaTsnetModule = {
@@ -17,6 +37,8 @@ export type OrcaTsnetModule = {
   stopAllForwarders(): void
   start(authKey?: string | null, controlUrl?: string | null): Promise<TsnetNodeStatus>
   startLogin(authKey?: string | null, controlUrl?: string | null): Promise<TsnetNodeStatus>
+  pingPeer(ip: string): Promise<TsnetPingResult>
+  nudgeNetwork(peerIp?: string | null): Promise<TsnetPingResult | TsnetNodeStatus>
   stop(): Promise<TsnetNodeStatus>
   logout(): Promise<TsnetNodeStatus>
   addListener(

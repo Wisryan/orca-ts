@@ -5,6 +5,11 @@ import { useCameraPermissions } from 'expo-camera'
 import { useFocusEffect, useRouter } from 'expo-router'
 import { CameraOff, ChevronLeft, CircleAlert } from 'lucide-react-native'
 import { decodePairingUrl, parsePairingCode } from '../src/pairing/pairing'
+import {
+  addGlobalFallbackUrls,
+  extractFallbacksFromPairingUrl,
+  parseOrcaTsConfigUrl
+} from '../src/tsnet/orca-ts-endpoint-store'
 import { getPairingScanErrorMessage } from '../src/pairing/pairing-scan-error-message'
 import { takePastedPairingCode } from '../src/pairing/pasted-pairing-code'
 import {
@@ -101,6 +106,23 @@ export default function PairScanScreen() {
       processingRef.current = true
       setLastCodePasted(false)
 
+      const tsConfigUrls = parseOrcaTsConfigUrl(data)
+      if (tsConfigUrls) {
+        setDecoded(true)
+        triggerSuccess()
+        void addGlobalFallbackUrls(tsConfigUrls).then(() => {
+          if (mountedRef.current) {
+            router.replace('/settings')
+          }
+        })
+        return
+      }
+
+      const optionalFallbacks = extractFallbacksFromPairingUrl(data)
+      if (optionalFallbacks.length > 0) {
+        void addGlobalFallbackUrls(optionalFallbacks)
+      }
+
       const offer = decodePairingUrl(data)
       if (!offer) {
         triggerError()
@@ -128,6 +150,22 @@ export default function PairScanScreen() {
       // A new code’s failure must not show the last attempt’s log.
       logsRef.current = []
       setLogs([])
+
+      const tsConfigUrls = parseOrcaTsConfigUrl(input)
+      if (tsConfigUrls) {
+        triggerSuccess()
+        void addGlobalFallbackUrls(tsConfigUrls).then(() => {
+          if (mountedRef.current) {
+            router.replace('/settings')
+          }
+        })
+        return
+      }
+
+      const optionalFallbacks = extractFallbacksFromPairingUrl(input)
+      if (optionalFallbacks.length > 0) {
+        void addGlobalFallbackUrls(optionalFallbacks)
+      }
 
       const offer = parsePairingCode(input)
       if (!offer) {

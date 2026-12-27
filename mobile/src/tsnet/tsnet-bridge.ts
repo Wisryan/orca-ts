@@ -1,7 +1,12 @@
 import { AppState, Platform } from 'react-native'
 import * as WebBrowser from 'expo-web-browser'
-import { OrcaTsnet, type TsnetNodeStatus } from '../../modules/orca-tsnet/src'
+import {
+  OrcaTsnet,
+  type TsnetNodeStatus,
+  type TsnetPingResult
+} from '../../modules/orca-tsnet/src'
 import { tailscaleHostOfEndpoint } from '../../../src/shared/remote-runtime/remote-runtime-tailscale-hint'
+import { initializeOrcaTsEndpointStore } from './orca-ts-endpoint-store'
 
 const IDLE_SNAPSHOT: TsnetNodeStatus = {
   status: 'idle',
@@ -25,8 +30,17 @@ function readNativeSnapshot(): TsnetNodeStatus {
 }
 
 function publish(next: TsnetNodeStatus): void {
+  const prevStatus = current.status
   current = next
-  forwarderPortCache.clear()
+  // Only drop cached loopback forwarder ports when the node actually reset or forwarders cleared.
+  if (
+    next.status === 'idle' ||
+    next.status === 'failed' ||
+    next.forwarderCount === 0 ||
+    (prevStatus !== 'connected' && next.status === 'connected')
+  ) {
+    forwarderPortCache.clear()
+  }
   for (const listener of listeners) {
     listener()
   }
@@ -65,7 +79,29 @@ export async function restartEmbeddedTailscale(): Promise<TsnetNodeStatus> {
   return started
 }
 
+export async function pingTailscalePeer(ip: string): Promise<TsnetPingResult> {
+  if (!OrcaTsnet || !ip.trim()) {
+    return { ok: false, error: 'unavailable' }
+  }
+  try {
+    return await OrcaTsnet.pingPeer(ip.trim())
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+export async function nudgeEmbeddedTailscaleNetwork(peerIp?: string | null): Promise<void> {
+  if (!OrcaTsnet) return
+  try {
+    await OrcaTsnet.nudgeNetwork(peerIp ?? null)
+    publish(readNativeSnapshot())
+  } catch {
+    // Best-effort network nudge.
+  }
+}
+
 export function initializeEmbeddedTsnet(): () => void {
+  void initializeOrcaTsEndpointStore()
   if (!isEmbeddedTsnetAvailable() || initialized) return () => {}
   initialized = true
   current = readNativeSnapshot()
@@ -77,12 +113,19 @@ export function initializeEmbeddedTsnet(): () => void {
   // Bring up the node immediately (reuses saved credentials without browser login).
   startEmbeddedTailscale().catch(() => {})
 
+  let lastNudgeAt = 0
   const appSub = AppState.addEventListener('change', (state) => {
     if (state !== 'active') return
     const s = readNativeSnapshot()
     publish(s)
     if (s.status === 'idle' || s.status === 'failed') {
       startEmbeddedTailscale().catch(() => {})
+    } else if (s.status === 'connected') {
+      const now = Date.now()
+      if (now - lastNudgeAt >= 8_000) {
+        lastNudgeAt = now
+        void nudgeEmbeddedTailscaleNetwork()
+      }
     }
   })
 

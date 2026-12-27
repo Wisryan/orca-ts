@@ -33,6 +33,7 @@ const TAILNET_NETWORK_CHANGE_PROBE_LIMIT = 2
 
 export class DirectRpcClient implements RpcClient {
   private readonly tailnetEndpoint: boolean
+  private readonly wanEndpoint: boolean
   private socketSession: RpcClientSocketSession | null = null
   private readonly connectionState: RpcClientConnectionState
   private readonly reconnect: RpcClientReconnectSchedule
@@ -55,6 +56,7 @@ export class DirectRpcClient implements RpcClient {
     private readonly options: ConnectOptions
   ) {
     this.tailnetEndpoint = isTailscaleEndpoint(endpoint)
+    this.wanEndpoint = this.tailnetEndpoint || endpoint.trim().toLowerCase().startsWith('wss://')
     this.connectionLog = new DirectConnectionLog(endpoint, options.onLog)
     this.reconnect = new RpcClientReconnectSchedule({
       tailnetEndpoint: this.tailnetEndpoint,
@@ -182,14 +184,14 @@ export class DirectRpcClient implements RpcClient {
         this.reconnect.noteConnectedAppResume()
         this.liveness.probeAfterBackground(
           this.livenessSession,
-          this.tailnetEndpoint ? TAILNET_RESUME_PROBE_TIMEOUT_MS : LAN_RESUME_PROBE_TIMEOUT_MS
+          this.wanEndpoint ? TAILNET_RESUME_PROBE_TIMEOUT_MS : LAN_RESUME_PROBE_TIMEOUT_MS
         )
       } else if (this.livenessSession) {
         const networkChange = reason === 'network-change'
         this.liveness.probeNow(
           this.livenessSession,
           networkChange ? DECISIVE_PROBE_TIMEOUT_MS : null,
-          networkChange && this.tailnetEndpoint ? TAILNET_NETWORK_CHANGE_PROBE_LIMIT : 1
+          networkChange && this.wanEndpoint ? TAILNET_NETWORK_CHANGE_PROBE_LIMIT : 1
         )
       }
       return

@@ -35,6 +35,14 @@ public class OrcaTsnetModule: Module {
       try await self.core.startLogin(authKey: authKey, controlUrl: controlUrl)
     }
 
+    AsyncFunction("pingPeer") { (ip: String) async -> [String: Any] in
+      await self.core.pingPeer(ip: ip)
+    }
+
+    AsyncFunction("nudgeNetwork") { (peerIp: String?) async -> [String: Any] in
+      await self.core.nudgeNetwork(peerIp: peerIp)
+    }
+
     AsyncFunction("stop") { () async -> [String: Any] in
       await self.core.stop(wipeIdentity: false)
     }

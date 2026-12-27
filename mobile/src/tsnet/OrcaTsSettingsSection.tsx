@@ -1,6 +1,6 @@
-import { useState, useSyncExternalStore } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { ActivityIndicator, Pressable, Switch, Text, TextInput, View } from 'react-native'
-import { SettingsSection, SettingsNote } from '../settings/settings-screen-frame'
+import { SettingsSection } from '../settings/settings-screen-frame'
 import { themedStyleSheet, useThemedStyles } from '../theme/themed-styles'
 import { useMobileColors } from '../theme/use-mobile-color-scheme'
 import { spacing } from '../theme/mobile-theme'
@@ -14,6 +14,14 @@ import {
   startEmbeddedTailscale,
   subscribeTsnetStatus
 } from './tsnet-bridge'
+import {
+  formatEndpointShortHost,
+  getOrcaTsEndpointSnapshot,
+  parseOrcaTsConfigUrl,
+  setGlobalFallbackUrls,
+  subscribeOrcaTsEndpoints,
+  triggerManualPathOptimize
+} from './orca-ts-endpoint-store'
 import {
   getKeepaliveSnapshot,
   setBackgroundKeepaliveEnabled,
@@ -35,13 +43,45 @@ function statusLabel(s: ReturnType<typeof getTsnetStatusSnapshot>): string {
   }
 }
 
+function peerRouteLabel(s: ReturnType<typeof getTsnetStatusSnapshot>): string {
+  if (s.status !== 'connected') return '未连接'
+  const parts: string[] = []
+  if (s.peerRoute === 'direct') {
+    parts.push('P2P 直连')
+  } else if (s.peerRoute?.startsWith('relay:')) {
+    parts.push(`中转 DERP (${s.peerRoute.slice('relay:'.length)})`)
+  } else if (s.selfRelay) {
+    parts.push(`就绪 · 默认中转 ${s.selfRelay}`)
+  } else {
+    parts.push('待探测')
+  }
+  const rtt = s.lastPingMs ?? s.lastDialRttMs
+  if (typeof rtt === 'number') {
+    parts.push(`${rtt}ms`)
+  }
+  return parts.join(' · ')
+}
+
 export function OrcaTsSettingsSection() {
   const ts = useSyncExternalStore(subscribeTsnetStatus, getTsnetStatusSnapshot)
+  const ep = useSyncExternalStore(subscribeOrcaTsEndpoints, getOrcaTsEndpointSnapshot)
   const ka = useSyncExternalStore(subscribeKeepalive, getKeepaliveSnapshot)
   const colors = useMobileColors()
   const styles = useThemedStyles(stylesSheet)
   const [busy, setBusy] = useState(false)
   const [authKey, setAuthKey] = useState('')
+  const [fallbackDraft, setFallbackDraft] = useState(() => ep.fallbackUrls.join('\n'))
+  const [fallbackNotice, setFallbackNotice] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (ep.loaded) {
+      setFallbackDraft(ep.fallbackUrls.join('\n'))
+    }
+  }, [ep.loaded, ep.fallbackUrls])
+
+  const activeTelemetries = Object.values(ep.telemetryByHost)
+  const primaryTelemetry = activeTelemetries[0] ?? null
+  const allLearnedLans = Array.from(new Set(Object.values(ep.lanByHost).flat()))
 
   const runBrowserLogin = async (): Promise<void> => {
     if (busy) return
@@ -64,19 +104,131 @@ export function OrcaTsSettingsSection() {
     }
   }
 
+  const saveFallbacks = async (): Promise<void> => {
+    setBusy(true)
+    setFallbackNotice(null)
+    try {
+      const trimmed = fallbackDraft.trim()
+      const fromConfigLink = parseOrcaTsConfigUrl(trimmed)
+      const list =
+        fromConfigLink ??
+        trimmed
+          .split(/[\r\n,]+/)
+          .map((item) => item.trim())
+          .filter(Boolean)
+      const saved = await setGlobalFallbackUrls(list)
+      setFallbackDraft(saved.join('\n'))
+      setFallbackNotice(
+        saved.length > 0
+          ? `已保存 ${saved.length} 条私有通道，并已触发全路径优选`
+          : '已清空私有备选通道'
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <>
       <SettingsSection
-        title="内置 Tailscale（无需单独装 App）"
-        footer="内置 Tailscale 只在这台 App 内运行，不占系统 VPN 开关、可与手机上的其他 VPN 共存。首次点“浏览器登录”授权一次后，之后重开 App 会自动连接。"
+        title="多路径智能加速（Orca TS）"
+        footer="自动并发竞速：同局域网/校园网直连 (2–8ms) → 内置 Tailscale P2P → 私有 WSS 通道。全程使用 Orca 端到端加密，不走官方中继；发现更快链路时在后台无缝热切换，不中断对话与终端。"
       >
         <View style={styles.block}>
           <View style={styles.rowBetween}>
-            <Text style={styles.label}>连接状态</Text>
+            <Text style={styles.label}>当前活跃通道</Text>
+            <Text style={[styles.value, primaryTelemetry && { color: colors.accentBlue }]}>
+              {primaryTelemetry?.activeLabel ?? '等待连接…'}
+            </Text>
+          </View>
+          {primaryTelemetry?.lastRaceSummary ? (
+            <View style={styles.rowBetween}>
+              <Text style={styles.label}>最近优选</Text>
+              <Text style={styles.value}>{primaryTelemetry.lastRaceSummary}</Text>
+            </View>
+          ) : null}
+          <View style={styles.rowBetween}>
+            <Text style={styles.label}>自动学到的局域网 IP</Text>
+            <Text style={styles.value}>
+              {allLearnedLans.length > 0
+                ? allLearnedLans.map(formatEndpointShortHost).join(', ')
+                : '连上电脑后自动同步'}
+            </Text>
+          </View>
+          <Pressable
+            style={[styles.buttonPrimary, busy && { opacity: 0.6 }]}
+            disabled={busy}
+            onPress={() => {
+              triggerManualPathOptimize()
+            }}
+          >
+            <Text style={[styles.buttonPrimaryText, { color: colors.bgBase }]}>
+              立即优选最快通道（测速 + P2P 打洞）
+            </Text>
+          </Pressable>
+        </View>
+      </SettingsSection>
+
+      <SettingsSection
+        title="私有备选 WSS 通道（抗小火箭 / 弱网秒连）"
+        footer="每行填一条你自己的 wss:// 通道地址（按优先级从上到下排序），也可直接粘贴 orca://ts-config?... 一键导入链接，或在首页点「扫码」扫配置二维码导入。"
+      >
+        <View style={styles.block}>
+          <View style={styles.rowBetween}>
+            <Text style={styles.label}>已配置通道数</Text>
+            <Text style={[styles.value, ep.fallbackUrls.length > 0 && { color: colors.accentBlue }]}>
+              {ep.fallbackUrls.length > 0 ? `${ep.fallbackUrls.length} 条已启用` : '未配置'}
+            </Text>
+          </View>
+          <TextInput
+            style={[styles.input, styles.multilineInput]}
+            value={fallbackDraft}
+            onChangeText={setFallbackDraft}
+            placeholder={'wss://your-vps:8443/secret-path\nwss://your-cf-domain/secret-path'}
+            placeholderTextColor={colors.textMuted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            multiline
+            numberOfLines={3}
+            textAlignVertical="top"
+          />
+          <Pressable
+            style={[styles.button, busy && { opacity: 0.6 }]}
+            disabled={busy}
+            onPress={() => void saveFallbacks()}
+          >
+            <Text style={[styles.buttonText, { color: colors.accentBlue }]}>
+              {busy ? '保存中…' : '保存并立即生效'}
+            </Text>
+          </Pressable>
+          {fallbackNotice ? <Text style={styles.hint}>{fallbackNotice}</Text> : null}
+        </View>
+      </SettingsSection>
+
+      <SettingsSection
+        title="内置 Tailscale（无需单独装 App）"
+        footer="内置 Tailscale 运行在 App 进程内，不占系统 VPN 名额、可与小火箭共存，并已启用切网自动感知与断链自愈。"
+      >
+        <View style={styles.block}>
+          <View style={styles.rowBetween}>
+            <Text style={styles.label}>节点状态</Text>
             <Text style={[styles.value, ts.status === 'connected' && { color: colors.accentBlue }]}>
               {statusLabel(ts)}
             </Text>
           </View>
+          <View style={styles.rowBetween}>
+            <Text style={styles.label}>对端路径</Text>
+            <Text style={styles.value}>{peerRouteLabel(ts)}</Text>
+          </View>
+          {ts.networkPath && ts.networkPath !== 'unknown' ? (
+            <View style={styles.rowBetween}>
+              <Text style={styles.label}>系统网络</Text>
+              <Text style={styles.value}>{ts.networkPath}</Text>
+            </View>
+          ) : null}
+          {ts.healthSummary ? (
+            <Text style={styles.hint}>诊断提示：{ts.healthSummary}</Text>
+          ) : null}
           <Pressable
             style={styles.button}
             disabled={busy}
@@ -84,13 +236,14 @@ export function OrcaTsSettingsSection() {
               setBusy(true)
               try {
                 await restartEmbeddedTailscale()
+                triggerManualPathOptimize()
               } finally {
                 setBusy(false)
               }
             }}
           >
             <Text style={[styles.buttonText, { color: colors.accentBlue }]}>
-              {busy ? '正在重新连接…' : '重测直连 / 重选中转节点（不退出登录）'}
+              {busy ? '正在重新连接…' : '重启内置 Tailscale（重测直连 / 不退出登录）'}
             </Text>
           </Pressable>
           {ts.status === 'connected' ? (
@@ -121,7 +274,9 @@ export function OrcaTsSettingsSection() {
                   <ActivityIndicator color={colors.bgBase} />
                 ) : (
                   <Text style={[styles.buttonPrimaryText, { color: colors.bgBase }]}>
-                    {ts.status === 'needs-login' || ts.authUrl ? '打开浏览器完成登录' : '登录 Tailscale（浏览器授权）'}
+                    {ts.status === 'needs-login' || ts.authUrl
+                      ? '打开浏览器完成登录'
+                      : '登录 Tailscale（浏览器授权）'}
                   </Text>
                 )}
               </Pressable>
@@ -132,11 +287,15 @@ export function OrcaTsSettingsSection() {
                     void startEmbeddedTailscale()
                   }}
                 >
-                  <Text style={[styles.buttonText, { color: colors.accentBlue }]}>重新尝试启动节点</Text>
+                  <Text style={[styles.buttonText, { color: colors.accentBlue }]}>
+                    重新尝试启动节点
+                  </Text>
                 </Pressable>
               ) : null}
               <View style={styles.keyBox}>
-                <Text style={styles.hint}>或者用 Auth Key 免浏览器登录（在 Tailscale 后台 Keys 页生成）：</Text>
+                <Text style={styles.hint}>
+                  或者用 Auth Key 免浏览器登录（在 Tailscale 后台 Keys 页生成）：
+                </Text>
                 <TextInput
                   style={styles.input}
                   value={authKey}
@@ -152,7 +311,9 @@ export function OrcaTsSettingsSection() {
                   disabled={busy || !authKey.trim()}
                   onPress={() => void runKeyLogin()}
                 >
-                  <Text style={[styles.buttonText, { color: colors.accentBlue }]}>使用 Auth Key 登录</Text>
+                  <Text style={[styles.buttonText, { color: colors.accentBlue }]}>
+                    使用 Auth Key 登录
+                  </Text>
                 </Pressable>
               </View>
             </>
@@ -162,7 +323,7 @@ export function OrcaTsSettingsSection() {
 
       <SettingsSection
         title="后台保活开关（实验性）"
-        footer="开启后锁屏/切后台时播放无声音频让 iOS 不挂起 App，尽量保持连接在线（会更耗电，锁屏可能显示播放条）。上滑划掉 App 或手机重启后仍会断开，需重新打开。"
+        footer="默认关闭以省电且不打断听歌（回前台靠多路径 1 秒内秒恢复）。需要长时间锁屏盯任务时再开启，锁屏时会播放无声音频防挂起；上滑划掉 App 或重启手机后需重新打开。"
       >
         <View style={styles.block}>
           <View style={styles.rowBetween}>
@@ -173,7 +334,9 @@ export function OrcaTsSettingsSection() {
             />
           </View>
           <View style={styles.rowBetween}>
-            <Text style={[styles.label, !ka.enabled && { color: colors.textMuted }]}>不打断正在播放的音乐（混音）</Text>
+            <Text style={[styles.label, !ka.enabled && { color: colors.textMuted }]}>
+              不打断正在播放的音乐（混音）
+            </Text>
             <Switch
               value={ka.mixWithOthers}
               disabled={!ka.enabled}
@@ -184,7 +347,7 @@ export function OrcaTsSettingsSection() {
             {isEmbeddedTsnetAvailable()
               ? ka.enabled
                 ? `状态：${ka.playing ? '音频保活播放中' : '已开启（等待音频恢复）'}`
-                : '当前未开启'
+                : '当前未开启（默认省电模式 · 回前台多路径秒连）'
               : '当前构建不包含保活原生模块'}
           </Text>
         </View>
@@ -261,5 +424,9 @@ const stylesSheet = themedStyleSheet((colors) => ({
     paddingVertical: 9,
     color: colors.textPrimary,
     fontSize: 14
+  },
+  multilineInput: {
+    minHeight: 74,
+    fontSize: 12
   }
 }))

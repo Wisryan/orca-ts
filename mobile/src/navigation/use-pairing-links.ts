@@ -4,6 +4,11 @@ import * as Linking from 'expo-linking'
 import { parseConnectorLinkUrl } from '../../../src/shared/connectors/connector-return-link-url'
 import { phoneAccount } from '../account/phone-account'
 import { extractPairingCodeFromUrl } from '../pairing/pairing'
+import {
+  addGlobalFallbackUrls,
+  extractFallbacksFromPairingUrl,
+  parseOrcaTsConfigUrl
+} from '../tsnet/orca-ts-endpoint-store'
 import { consumeInitialLaunchIntent } from './initial-launch-intent'
 import { parseBotLinkTarget } from '../bots/links/bot-link-target'
 import { publishBotLink } from '../bots/links/pending-bot-link'
@@ -24,6 +29,19 @@ export function usePairingLinks(): void {
     function handleUrl(url: string) {
       if (disposed) {
         return
+      }
+      const tsConfigUrls = parseOrcaTsConfigUrl(url)
+      if (tsConfigUrls) {
+        void addGlobalFallbackUrls(tsConfigUrls).then(() => {
+          if (!disposed) {
+            router.navigate('/settings')
+          }
+        })
+        return
+      }
+      const optionalFallbacks = extractFallbacksFromPairingUrl(url)
+      if (optionalFallbacks.length > 0) {
+        void addGlobalFallbackUrls(optionalFallbacks)
       }
       const code = extractPairingCodeFromUrl(url)
       if (code) {

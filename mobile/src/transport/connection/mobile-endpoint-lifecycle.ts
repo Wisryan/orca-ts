@@ -36,6 +36,7 @@ import {
 import { prepareMobileDeviceKeyAuthSession } from '../encryption/mobile-device-key-auth-session'
 import { showPassOf } from '../../account/computers/phone-pass'
 import { isTailscaleEndpoint } from '../../../../src/shared/remote-runtime/remote-runtime-tailscale-hint'
+import { startOrcaTsMultiPathLifecycle } from '../../tsnet/orca-ts-multipath-lifecycle'
 
 type EndpointLifecycle = {
   setForeground(foreground: boolean, fromBackground?: boolean): void
@@ -54,15 +55,9 @@ export function startMobileEndpointLifecycle(
   initialHost: HostProfile,
   onLog: ConnectionLogSink
 ): EndpointLifecycle {
-  // Orca TS: Tailscale endpoints stay on direct sockets only and never auto-upgrade to Orca Relay.
+  // Orca TS: use 4-path parallel racing (LAN + embedded Tailscale + private WSS) and never auto-upgrade to Orca Relay.
   if (isTailscaleEndpoint(initialHost.endpoint)) {
-    return {
-      setForeground() {},
-      setHeld() {},
-      demand() {},
-      nudge() {},
-      stop() {}
-    }
+    return startOrcaTsMultiPathLifecycle(logical, initialHost, onLog)
   }
 
   let stopped = false
