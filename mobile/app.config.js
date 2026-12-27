@@ -12,6 +12,7 @@ module.exports = ({ config }) => ({
       ? [
           'expo-notifications',
           {
+            enableRemoteNotifications: false,
             enableBackgroundRemoteNotifications: false,
             icon: './assets/notification-icon.png'
           }
