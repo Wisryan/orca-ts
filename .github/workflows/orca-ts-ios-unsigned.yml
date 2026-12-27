@@ -1,0 +1,189 @@
+name: Orca TS Unsigned iOS Build
+
+on:
+  push:
+    branches:
+      - main
+      - orca-ts
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orca-ts-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUNDLE_FROZEN: 'true'
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            config
+            mobile
+            resources/icon-source
+            src/packages
+            src/shared
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '27.1'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Setup pnpm
+        uses: pnpm/setup@v2
+        with:
+          install: false
+
+      - name: Setup Ruby and Bundler
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+          bundler-cache: true
+          working-directory: mobile
+
+      - name: Cache CocoaPods downloads
+        uses: actions/cache@v5
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: orca-ts-cocoapods-v1-${{ hashFiles('mobile/pnpm-lock.yaml', 'mobile/app.json') }}
+          restore-keys: |
+            orca-ts-cocoapods-v1-
+
+      - name: Install mobile dependencies
+        working-directory: mobile
+        run: pnpm install --frozen-lockfile
+
+      - name: Download pinned TailscaleKit.xcframework
+        run: |
+          set -euo pipefail
+          DEST="mobile/modules/orca-tsnet/ios/Frameworks"
+          mkdir -p "$DEST"
+          ZIP="$RUNNER_TEMP/TailscaleKit.xcframework.zip"
+          curl -fL --retry 5 --retry-all-errors -o "$ZIP" "https://github.com/indiagrams/tunnelless/releases/download/tailscalekit-v1.102.3%2B3/TailscaleKit.xcframework.zip"
+          echo "a5b40f4f0c019422fa58960db7d7a5c76985e54faa18a47e6a8ad2b4445f0a1a  $ZIP" | shasum -a 256 -c -
+          unzip -q -o "$ZIP" -d "$DEST"
+          test -d "$DEST/TailscaleKit.xcframework/ios-arm64/TailscaleKit.framework"
+          vtool -show-build "$DEST/TailscaleKit.xcframework/ios-arm64/TailscaleKit.framework/TailscaleKit" | head -12 || true
+
+      - name: Expo prebuild
+        working-directory: mobile
+        env:
+          ORCA_IOS_APS_ENVIRONMENT: development
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: npx expo prebuild --platform ios --no-install
+
+      - name: Verify Info.plist and entitlements for free Apple ID signing
+        run: |
+          set -euo pipefail
+          PLIST="mobile/ios/Orca/Info.plist"
+          ENT="mobile/ios/Orca/Orca.entitlements"
+          test -f "$PLIST"
+          echo "--- UIBackgroundModes ---"
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$PLIST" | grep -q "audio"
+          if [ -f "$ENT" ]; then
+            echo "--- entitlements ---"
+            plutil -p "$ENT"
+            if /usr/libexec/PlistBuddy -c "Print :aps-environment" "$ENT" >/dev/null 2>&1; then
+              echo "aps-environment must not be present"
+              exit 1
+            fi
+          fi
+
+      - name: Install CocoaPods
+        working-directory: mobile/ios
+        run: |
+          set -euo pipefail
+          bundle exec pod install
+          grep -q "OrcaTsnet" Podfile.lock
+          grep -q "OrcaBgKeepalive" Podfile.lock
+
+      - name: Cache DerivedData
+        uses: actions/cache@v5
+        with:
+          path: mobile/ios/DerivedData
+          key: orca-ts-derived-v1-${{ hashFiles('mobile/pnpm-lock.yaml', 'mobile/app.json') }}-${{ github.sha }}
+          restore-keys: |
+            orca-ts-derived-v1-${{ hashFiles('mobile/pnpm-lock.yaml', 'mobile/app.json') }}-
+
+      - name: Build unsigned Release app
+        working-directory: mobile
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          set -euo pipefail
+          LOG="$RUNNER_TEMP/xcodebuild.log"
+          ARGS=(
+            -workspace ios/Orca.xcworkspace
+            -scheme Orca
+            -configuration Release
+            -sdk iphoneos
+            -destination "generic/platform=iOS"
+            -derivedDataPath ios/DerivedData
+            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_REQUIRED=NO
+            "CODE_SIGN_IDENTITY="
+            CODE_SIGN_STYLE=Manual
+            build
+          )
+          if ! xcodebuild "${ARGS[@]}" > "$LOG" 2>&1; then
+            echo "=== xcodebuild failed (last 250 lines) ==="
+            tail -n 250 "$LOG"
+            exit 1
+          fi
+          tail -n 30 "$LOG"
+
+      - name: Verify frameworks and package unsigned IPA
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          APP_DIR=$(find ios/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -print -quit)
+          if [ -z "$APP_DIR" ]; then
+            echo "No .app product found"
+            exit 1
+          fi
+          echo "Built app: $APP_DIR"
+          ls -la "$APP_DIR/Frameworks" || true
+          test -d "$APP_DIR/Frameworks/TailscaleKit.framework"
+          otool -L "$APP_DIR/Frameworks/TailscaleKit.framework/TailscaleKit" || true
+
+          PKG="$RUNNER_TEMP/orca-ts-ipa"
+          rm -rf "$PKG"
+          mkdir -p "$PKG/Payload"
+          cp -R "$APP_DIR" "$PKG/Payload/"
+          BUILT="$PKG/Payload/$(basename "$APP_DIR")"
+          rm -f "$BUILT/embedded.mobileprovision"
+          (cd "$PKG" && /usr/bin/zip -qr "$GITHUB_WORKSPACE/orca-ts-unsigned.ipa" Payload)
+          ls -lh "$GITHUB_WORKSPACE/orca-ts-unsigned.ipa"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: orca-ts-unsigned-ipa
+          path: orca-ts-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload xcodebuild log on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: orca-ts-xcodebuild-log
+          path: ${{ runner.temp }}/xcodebuild.log
+          if-no-files-found: warn
+          retention-days: 7
