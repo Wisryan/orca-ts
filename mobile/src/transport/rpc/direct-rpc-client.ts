@@ -211,7 +211,7 @@ export class DirectRpcClient implements RpcClient {
     if (this.intentionallyClosed || !this.reconnect.canRetryFromHint(reason, dialAgeMs)) {
       return
     }
-    if (reason !== 'focus' && dialing && isStaleForegroundDial(state, dialAgeMs, followUp)) {
+    if (reason === 'app-resume' && dialing && isStaleForegroundDial(state, dialAgeMs, followUp)) {
       this.socketClose.forceClose(dialing, { scheduleReconnect: false })
     }
     const currentState = this.getState()

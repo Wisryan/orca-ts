@@ -11,9 +11,9 @@ export const LIVENESS_REQUEST_ID_PREFIX = 'mobile-liveness-'
 // One miss ends a session already suspected dead; long enough for radio wake and TCP retransmit before redial.
 export const DECISIVE_PROBE_TIMEOUT_MS = 4_000
 // Orca TS: resume probes must decide quickly; over Tailscale a dead splice must not hold the UI for 4s.
-export const TAILNET_RESUME_PROBE_TIMEOUT_MS = 1_200
+export const TAILNET_RESUME_PROBE_TIMEOUT_MS = 2_500
 // LAN replies in <50ms; bound half-open post-background LAN sockets well inside the 5s calm window.
-export const LAN_RESUME_PROBE_TIMEOUT_MS = 800
+export const LAN_RESUME_PROBE_TIMEOUT_MS = 1_000
 
 // Older desktops ignore the probe flag and answer the full status; either reply proves liveness.
 export function livenessProbeFrame(id: string): { id: string; method: string; params: object } {
@@ -275,7 +275,7 @@ export class RpcSessionLivenessWatchdog {
     // Frames heard within the window prove the link alive; on a slow link the reply queues behind them (#42588).
     if (decisiveTimeoutMs !== null && this.lastInboundAt > sentAt) {
       const heardAt = this.lastInboundAt
-      const hardDeadline = this.currentProbeStartedAt + Math.max(decisiveTimeoutMs + 2_000, 4_000)
+      const hardDeadline = this.currentProbeStartedAt + Math.max(decisiveTimeoutMs * 3, 8_000)
       const nextDeadline = Math.min(heardAt + decisiveTimeoutMs, hardDeadline)
       if (nextDeadline > this.now()) {
         this.timer = this.setTimer(

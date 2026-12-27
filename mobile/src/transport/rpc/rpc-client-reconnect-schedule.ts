@@ -2,7 +2,7 @@ import { isAppInBackground, isAppOutsideForeground } from '../connection/socket-
 import type { ForegroundNudgeReason } from '../connection/connection-state'
 import { NETWORK_FOLLOW_UP_STALE_DIAL_AGE_MS } from './rpc-stale-dial'
 
-const RECONNECT_DELAYS = [300, 700, 1500, 3000, 8000, 15_000, 30_000, 60_000]
+const RECONNECT_DELAYS = [500, 1000, 2000, 4000, 8000, 15_000, 30_000, 60_000]
 export const RPC_RECONNECT_ATTEMPT_LIMIT = 12
 const TRICKLE_RECONNECT_DELAY_MS = 90_000
 const DORMANT_TAILNET_RETRY_MS = 5 * 60_000

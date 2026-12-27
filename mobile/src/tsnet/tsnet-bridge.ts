@@ -55,6 +55,16 @@ export function startEmbeddedTailscale(): Promise<TsnetNodeStatus> {
   })
 }
 
+export async function restartEmbeddedTailscale(): Promise<TsnetNodeStatus> {
+  if (!OrcaTsnet) return current
+  forwarderPortCache.clear()
+  const stopped = await OrcaTsnet.stop()
+  publish(stopped)
+  const started = await OrcaTsnet.start(null, null)
+  publish(started)
+  return started
+}
+
 export function initializeEmbeddedTsnet(): () => void {
   if (!isEmbeddedTsnetAvailable() || initialized) return () => {}
   initialized = true

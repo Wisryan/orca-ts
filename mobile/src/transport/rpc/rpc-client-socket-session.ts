@@ -21,7 +21,7 @@ import type { ConnectionState } from '../connection/connection-state'
 import type { RpcRequest, RpcResponse } from './rpc-wire-types'
 import { resolveDirectSocketEndpoint } from '../../tsnet/tsnet-bridge'
 
-const CONNECT_TIMEOUT_MS = 6_000
+const CONNECT_TIMEOUT_MS = 15_000
 const WEBSOCKET_CONNECTING_STATE = 0
 const UNAUTHORIZED_CLOSE_CODE = 4001
 

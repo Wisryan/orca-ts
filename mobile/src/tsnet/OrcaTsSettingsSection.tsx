@@ -10,6 +10,7 @@ import {
   loginEmbeddedTailscale,
   loginEmbeddedTailscaleWithKey,
   logoutEmbeddedTailscale,
+  restartEmbeddedTailscale,
   startEmbeddedTailscale,
   subscribeTsnetStatus
 } from './tsnet-bridge'
@@ -76,6 +77,22 @@ export function OrcaTsSettingsSection() {
               {statusLabel(ts)}
             </Text>
           </View>
+          <Pressable
+            style={styles.button}
+            disabled={busy}
+            onPress={async () => {
+              setBusy(true)
+              try {
+                await restartEmbeddedTailscale()
+              } finally {
+                setBusy(false)
+              }
+            }}
+          >
+            <Text style={[styles.buttonText, { color: colors.accentBlue }]}>
+              {busy ? '正在重新连接…' : '重测直连 / 重选中转节点（不退出登录）'}
+            </Text>
+          </Pressable>
           {ts.status === 'connected' ? (
             <Pressable
               style={styles.button}

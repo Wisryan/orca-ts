@@ -466,14 +466,16 @@ final class TsnetBridgeCore {
       do {
         try await newNode.up()
         let ips = try await newNode.addrs()
-        self?.applyFields(
+        guard let self, self.isCurrentNode(newNode) else { return }
+        self.applyFields(
           status: "connected",
           backendState: "Running",
           tailnetIp: ips.ip4,
           clearAuthUrl: true
         )
       } catch {
-        self?.applyFields(status: "failed", lastError: String(describing: error))
+        guard let self, self.isCurrentNode(newNode) else { return }
+        self.applyFields(status: "failed", lastError: String(describing: error))
       }
     }
     lock.lock()
@@ -543,6 +545,12 @@ final class TsnetBridgeCore {
     }
   }
 
+  private func isCurrentNode(_ n: TailscaleNode) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return node === n
+  }
+
   private func startPoller(n: TailscaleNode) {
     let t = Task { [weak self, weak n] in
       while !Task.isCancelled {
@@ -561,10 +569,12 @@ final class TsnetBridgeCore {
   }
 
   private func pollOnce(_ n: TailscaleNode) async {
+    guard isCurrentNode(n) else { return }
     guard let data = try? await n.statusJSON(),
       let raw = try? JSONSerialization.jsonObject(with: data),
       let obj = raw as? [String: Any]
     else { return }
+    guard isCurrentNode(n) else { return }
 
     let backend = obj["BackendState"] as? String
     var ip = tailnetIpSnapshot()
